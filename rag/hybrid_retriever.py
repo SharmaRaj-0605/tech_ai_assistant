@@ -10,7 +10,7 @@ def tokenize(text):
     return re.findall(r"\w+", text.lower())
 
 
-def rrf(rankings, k=60):
+def rrf(rankings, k=10):
     """Merge ranked chunk lists. A chunk scores higher the closer to the top it sits in any list."""
     scores, chunks = {}, {}
     for ranking in rankings:
@@ -72,8 +72,36 @@ class HybridRetriever:
         return [self.chunks[ids[i]] for i in best if scores[i] > 0]
 
     @traceable(name="hybrid_search", run_type="retriever")
-    def search(self, query, k=4, pool=20):
+    def search(self, query, k=5, pool=30, expand_pages=1):
+        """Top-k hybrid seeds plus chunks from neighbouring pages.
+
+        Slide/PDF answers often sit next to the best-matching page, so the
+        returned context is larger than k chunks. Callers that need exactly
+        k chunks should pass expand_pages=0.
+        """
         fused = rrf([self.semantic(query, pool), self.keyword(query, pool)])
         if self.reranker:
-            fused = self.reranker(query, fused)
-        return fused[:k]
+            # A reranker may return scores (blended 50/50 with the RRF rank,
+            # which beat either signal alone) or a reordered chunk list.
+            head, tail = fused[:15], fused[15:]  # reranking more adds latency, not recall
+            result = self.reranker(query, head)
+            if result and isinstance(result[0], (int, float)):
+                for chunk, score in zip(head, result):
+                    chunk.metadata["rerank_score"] = float(score)
+                lo, hi = min(result), max(result)
+                blended = [0.5 * (s - lo) / (hi - lo + 1e-9) + 0.5 / (rank + 1)
+                           for rank, s in enumerate(result)]
+                fused = [c for _, c in sorted(zip(blended, head), key=lambda x: x[0], reverse=True)] + tail
+            else:
+                fused = result + tail
+        seeds = fused[:k]
+        if not expand_pages:
+            return seeds
+        wanted = {(c.metadata["doc_id"], c.metadata["page"] + d)
+                  for c in seeds for d in range(-expand_pages, expand_pages + 1)}
+        seed_ids = {c.metadata["chunk_id"] for c in seeds}
+        neighbours = [c for c in self.chunks.values()
+                      if (c.metadata["doc_id"], c.metadata["page"]) in wanted
+                      and c.metadata["chunk_id"] not in seed_ids]
+        neighbours.sort(key=lambda c: (c.metadata["page"], c.metadata["chunk_id"]))
+        return seeds + neighbours
