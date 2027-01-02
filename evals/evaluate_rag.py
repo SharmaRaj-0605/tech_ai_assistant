@@ -18,14 +18,15 @@ def ask(graph, question):
     contexts = []
     for m in messages:
         if m.type == "tool" and m.name == "search_documents":
-            # the tool joins hits with a blank line, and each hit starts with "[file, p.N]"
-            contexts += re.split(r"\n\n(?=\[[^\]]+, p\.\d+\]\n)", str(m.text))
+            # the tool joins hits with a blank line, each starting "[1] (file, p.N)"
+            contexts += re.split(r"\n\n(?=\[\d+\] \([^,()]+, p\.\d+\)\n)", str(m.text))
     return str(messages[-1].text), [c for c in contexts if c.startswith("[")]
 
 
 def citations_exist(answer, contexts):
     cited = re.findall(r"\(([^,()]+), p\.(\d+)\)", answer)
-    return all(any(c.startswith(f"[{name}, p.{page}]") for c in contexts) for name, page in cited)
+    return all(any(f"({name}, p.{page})" in c.split("\n", 1)[0] for c in contexts)
+               for name, page in cited)
 
 
 def admits_missing_evidence(llm, answer):

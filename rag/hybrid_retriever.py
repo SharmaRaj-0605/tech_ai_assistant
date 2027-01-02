@@ -80,6 +80,8 @@ class HybridRetriever:
         k chunks should pass expand_pages=0.
         """
         fused = rrf([self.semantic(query, pool), self.keyword(query, pool)])
+        for chunk in fused:  # drop scores left over from an earlier query
+            chunk.metadata.pop("rerank_score", None)
         if self.reranker:
             # A reranker may return scores (blended 50/50 with the RRF rank,
             # which beat either signal alone) or a reordered chunk list.
@@ -104,4 +106,6 @@ class HybridRetriever:
                       if (c.metadata["doc_id"], c.metadata["page"]) in wanted
                       and c.metadata["chunk_id"] not in seed_ids]
         neighbours.sort(key=lambda c: (c.metadata["page"], c.metadata["chunk_id"]))
+        for chunk in neighbours:
+            chunk.metadata.pop("rerank_score", None)
         return seeds + neighbours

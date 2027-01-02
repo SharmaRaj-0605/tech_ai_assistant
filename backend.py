@@ -93,12 +93,14 @@ def chat(state: MessagesState):
     llm = get_llm().bind_tools(list(TOOLS.values()))
     reply = llm.invoke([SystemMessage(SYSTEM), *state["messages"]])
     if not reply.tool_calls and isinstance(reply.content, str):
-        if any(isinstance(m, ToolMessage) and str(m.content).startswith("INSUFFICIENT_EVIDENCE")
-               for m in state["messages"]):
+        # Only this turn's tool results count. An unanswerable question earlier
+        # in the thread must not force every later answer to abstain.
+        last_human = max((i for i, m in enumerate(state["messages"]) if m.type == "human"), default=-1)
+        tools = [m for m in state["messages"][last_human + 1:] if isinstance(m, ToolMessage)]
+        if any(str(m.content).startswith("INSUFFICIENT_EVIDENCE") for m in tools):
             reply.content = grounding.ABSTAIN
             return {"messages": [reply]}
-        sources = [s for m in state["messages"] if isinstance(m, ToolMessage)
-                   for s in grounding.sources_in(str(m.content))]
+        sources = [s for m in tools for s in grounding.sources_in(str(m.content))]
         reply.content = grounding.finalize(reply.content, sources)
     return {"messages": [reply]}
 
